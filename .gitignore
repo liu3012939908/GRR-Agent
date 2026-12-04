@@ -1,0 +1,24 @@
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+
+# Environment
+.env
+.env.*
+.venv/
+venv/
+
+# IDE
+.idea/
+
+# Experiment outputs
+outputs/
+
+# Model checkpoints
+*.pth
+*.pt
+*.ckpt
+
+/sbatch/
+/bash/
