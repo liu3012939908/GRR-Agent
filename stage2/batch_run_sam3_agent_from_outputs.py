@@ -141,11 +141,6 @@ def parse_args() -> argparse.Namespace:
         help="Overwrite existing pred.json outputs",
     )
     parser.add_argument(
-        "--enable-reflection",
-        action="store_true",
-        help="Enable closed-loop reflection retry for failed objects",
-    )
-    parser.add_argument(
         "--reflection-max-rounds",
         type=int,
         default=1,
@@ -310,7 +305,6 @@ def run_one_task(
     debug: bool = False,
     overwrite: bool = False,
     extra_body: dict[str, Any] | None = None,
-    enable_reflection: bool = False,
     reflection_max_rounds: int = 2,
     reflection_stage1_max_turn: int = 3,
     reflection_stage1_empty_answer_confirm_turns: int = 1,
@@ -468,16 +462,15 @@ def run_one_task(
             rendered_final_output = None
 
         reflection_payload = {
-            "enabled": bool(enable_reflection),
+            "enabled": True,
             "attempted": False,
             "succeeded": False,
         }
         if agent_error is not None:
             failure_reason = f"{type(agent_error).__name__}: {agent_error}"
             print(f"error on obj_{obj_idx} ({object_name}): {failure_reason}")
-            if enable_reflection and "Exceeded maximum number of allowed generation requests" in failure_reason:
+            if "Exceeded maximum number of allowed generation requests" in failure_reason:
                 reflection_result = maybe_run_closed_loop_reflection(
-                    enabled=True,
                     attempt_max=reflection_max_rounds,
                     dataset=dataset,
                     dataset_root=dataset_root,
@@ -581,10 +574,9 @@ def run_one_task(
             encoding="utf-8",
         )
         num_masks = len(final_output_dict.get("pred_masks", []))
-        if enable_reflection and num_masks == 0:
+        if num_masks == 0:
             print(f"[reflection] trigger by empty masks for obj_{obj_idx} ({object_name})")
             reflection_result = maybe_run_closed_loop_reflection(
-                enabled=True,
                 attempt_max=reflection_max_rounds,
                 dataset=dataset,
                 dataset_root=dataset_root,
@@ -742,7 +734,6 @@ def worker_main(
                         debug=args.debug,
                         overwrite=args.overwrite,
                         extra_body=extra_body,
-                        enable_reflection=args.enable_reflection,
                         reflection_max_rounds=args.reflection_max_rounds,
                         reflection_stage1_max_turn=3,
                         reflection_stage1_empty_answer_confirm_turns=1,

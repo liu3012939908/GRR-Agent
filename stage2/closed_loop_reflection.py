@@ -32,7 +32,6 @@ class ReflectionOutcome:
 
 @dataclass
 class ReflectionConfig:
-    enabled: bool = False
     max_attempts: int = 2
     stage1_max_turn: int = 3
     stage1_empty_answer_confirm_turns: int = 1
@@ -243,7 +242,6 @@ def _run_stage1_retry(
 
 def maybe_run_closed_loop_reflection(
     *,
-    enabled: bool,
     attempt_max: int,
     dataset: str,
     dataset_root: Path,
@@ -276,9 +274,6 @@ def maybe_run_closed_loop_reflection(
     stage1_fine_samples: int,
     sample_count: int = 10,
 ) -> ReflectionOutcome:
-    if not enabled:
-        return ReflectionOutcome(enabled=False, attempted=False, succeeded=False)
-
     if attempt_max <= 0:
         return ReflectionOutcome(enabled=True, attempted=False, succeeded=False, reason="attempt_max<=0")
 

@@ -71,15 +71,10 @@ The pipeline loads this local checkpoint for both image segmentation and video p
 
 ### 3. Configure the MLLM service
 
-The grounding, reflection, and SAM 3 Agent stages use an OpenAI-compatible multimodal endpoint that accepts image inputs.
+The grounding, reflection, and SAM 3 Agent stages default to `doubao-seed-2.0-pro` through the Ark OpenAI-compatible multimodal endpoint.
 
 ```bash
-export MLLM_MODEL="doubao-seed-2.0-pro"
-export MLLM_BASE_URL="https://ark.cn-beijing.volces.com/api/coding/v3"
 export ARK_API_KEY="YOUR_API_KEY"
-
-export SAM3_AGENT_MODEL="$MLLM_MODEL"
-export SAM3_AGENT_BASE_URL="$MLLM_BASE_URL"
 export SAM3_AGENT_API_KEY="$ARK_API_KEY"
 ```
 
@@ -113,11 +108,6 @@ export OUTPUT_ROOT="outputs/mevis/valid"
 
 export BATCH_ROOT="$OUTPUT_ROOT/batch_ark_video_qa_iterative"
 export REFINE_BATCH_ROOT="$OUTPUT_ROOT/batch_ark_video_qa_refine1"
-
-case "$DATASET" in
-  long-rvos) export SAMPLE_COUNT=15 MAX_TURNS=4 ;;
-  *)         export SAMPLE_COUNT=10 MAX_TURNS=3 ;;
-esac
 ```
 
 Conventional output roots are `outputs/mevis/valid`, `outputs/mevis/valid_u`, and `outputs/<dataset-key>` for the other datasets. Explicit paths below also allow a separate directory for each experiment.
@@ -126,36 +116,30 @@ Conventional output roots are `outputs/mevis/valid`, `outputs/mevis/valid_u`, an
 
 ### Stage 1: Ground
 
-Run iterative instance-aware grounding and active counterfactual reflection:
+Run iterative instance-aware grounding and active counterfactual reflection. For Long-RVOS, use `--sample-count 15 --max-turn 4`:
 
 ```bash
 python -m stage1.batch_ark_video_qa_iterative \
   --dataset "$DATASET" \
   --dataset-root "$DATASET_ROOT" --meta-json "$META_JSON" \
   --output-dir "$BATCH_ROOT" --error-dir "$BATCH_ROOT/_errors" \
-  --model "$MLLM_MODEL" --base-url "$MLLM_BASE_URL" \
-  --sample-count "$SAMPLE_COUNT" --max-turn "$MAX_TURNS" \
-  --coarse-samples 10 --medium-samples 15 --fine-samples 25 \
-  --empty-answer-confirm-turns 1 --parallel 4
+  --sample-count 10
 ```
 
 Each expression produces a JSON result containing the selected instances, their frame indices, and discriminative descriptions. A2D additionally exports the selected JPEG frames beside these results.
 
 ### Stage 2: Reflect and segment
 
-Run SAM 3 Agent on each selected instance, with failure-driven diagnostic reflection enabled:
+Run SAM 3 Agent on each selected instance. Both reflection loops are enabled by default.
 
 ```bash
 python -m stage2.batch_run_sam3_agent_from_outputs \
   --dataset "$DATASET" --dataset-root "$DATASET_ROOT" \
   --batch-root "$BATCH_ROOT" --output-root "$OUTPUT_ROOT" \
-  --checkpoint "$SAM3_CHECKPOINT" \
-  --model "$MLLM_MODEL" --base-url "$MLLM_BASE_URL" \
-  --enable-reflection --reflection-max-rounds 2 \
-  --devices cuda:0,cuda:1 --parallel 2
+  --reflection-max-rounds 2 --parallel 2
 ```
 
-The output contains per-instance `pred.json` seed masks and their source-frame metadata. For a single GPU, use `--devices cuda:0 --parallel 1`.
+The output contains per-instance `pred.json` seed masks and their source-frame metadata. For a single GPU, use `--parallel 1`.
 
 ### Stage 3: Rectify, propagate, and export
 
@@ -163,9 +147,7 @@ The output contains per-instance `pred.json` seed masks and their source-frame m
 
 ```bash
 python -m stage3.scan_agent_badcases \
-  --dataset "$DATASET" --batch-root "$BATCH_ROOT" \
-  --output-root "$OUTPUT_ROOT" --model "$MLLM_MODEL" \
-  --iou-threshold 0.7 --output-json "$OUTPUT_ROOT/scan_initial.json"
+  --dataset "$DATASET" --output-root "$OUTPUT_ROOT"
 ```
 
 **Deduplicate overlapping instances and recover omitted targets.** The refinement pass compares the retained target count with a global estimate and re-grounds missing instances when needed.
@@ -175,22 +157,18 @@ python -m stage3.rerun_refined_qa_for_badcases \
   --dataset "$DATASET" \
   --dataset-root "$DATASET_ROOT" --meta-json "$META_JSON" \
   --batch-root "$BATCH_ROOT" --scan-json "$OUTPUT_ROOT/scan_initial.json" \
-  --output-root "$REFINE_BATCH_ROOT" \
-  --model "$MLLM_MODEL" --base-url "$MLLM_BASE_URL" --sample-count 10
+  --output-root "$REFINE_BATCH_ROOT"
 
 # A refinement directory is created only when there are refined QA outputs.
 if [ -d "$REFINE_BATCH_ROOT" ]; then
   python -m stage2.batch_run_sam3_agent_from_outputs \
     --dataset "$DATASET" --dataset-root "$DATASET_ROOT" \
     --batch-root "$REFINE_BATCH_ROOT" --output-root "$OUTPUT_ROOT/refine1" \
-    --checkpoint "$SAM3_CHECKPOINT" \
-    --model "$MLLM_MODEL" --base-url "$MLLM_BASE_URL" \
-    --enable-reflection --reflection-max-rounds 2 \
-    --devices cuda:0,cuda:1 --parallel 2
+    --reflection-max-rounds 2 --parallel 2
 
   python -m stage3.scan_agent_badcases \
     --dataset "$DATASET" --batch-root "$REFINE_BATCH_ROOT" \
-    --output-root "$OUTPUT_ROOT/refine1" --model "$MLLM_MODEL" \
+    --output-root "$OUTPUT_ROOT/refine1" \
     --output-json "$OUTPUT_ROOT/scan_refine1.json"
 fi
 ```
@@ -201,18 +179,16 @@ fi
 python -m stage3.propagate_best_agent_outputs \
   --dataset "$DATASET" \
   --dataset-root "$DATASET_ROOT" --meta-json "$META_JSON" \
-  --base-batch-root "$BATCH_ROOT" --output-root "$OUTPUT_ROOT" \
-  --model "$MLLM_MODEL" --checkpoint "$SAM3_CHECKPOINT" \
-  --device cuda:0,cuda:1 --num-workers 2
+  --output-root "$OUTPUT_ROOT"
 
 python -m stage3.build_submission_text_from_final_masks \
   --dataset "$DATASET" \
   --dataset-root "$DATASET_ROOT" --meta-json "$META_JSON" \
-  --batch-root "$BATCH_ROOT" --final-mask-root "$OUTPUT_ROOT/mask_output" \
+  --final-mask-root "$OUTPUT_ROOT/mask_output" \
   --output-dir "$OUTPUT_ROOT" --make-zip
 ```
 
-For one GPU, set `--device cuda:0 --num-workers 1` in the propagation command. Use a fresh output directory when changing the model or experimental settings; `--overwrite` can regenerate existing stage outputs.
+Propagation automatically uses the available CUDA devices. Use a fresh output directory when changing the model or experimental settings; `--overwrite` can regenerate existing stage outputs.
 
 ### Output formats
 
@@ -254,19 +230,17 @@ python eval/eval_revos/eval_revos.py outputs/revos/Annotations \
 
 python -m eval.eval_davis \
   --davis_path /path/to/ref-davis/DAVIS \
-  --results_path outputs/ref-davis/Annotations --set val --task unsupervised
+  --results_path outputs/ref-davis/Annotations
 ```
 
 ### A2D-Sentences and JHMDB-Sentences
 
 ```bash
 python -m eval.eval_a2d_jhmdb --dataset a2d \
-  --a2d_gt /path/to/a2d_sentences_test_annotations_in_coco_format.json \
-  --a2d_pred outputs/a2d/a2d.json
+  --a2d_gt /path/to/a2d_sentences_test_annotations_in_coco_format.json
 
 python -m eval.eval_a2d_jhmdb --dataset jhmdb \
-  --jhmdb_gt /path/to/jhmdb_sentences_gt_annotations_in_coco_format.json \
-  --jhmdb_pred outputs/jhmdb/jhmdb.json
+  --jhmdb_gt /path/to/jhmdb_sentences_gt_annotations_in_coco_format.json
 ```
 
 ### Long-RVOS and server-based evaluation
@@ -274,10 +248,10 @@ python -m eval.eval_a2d_jhmdb --dataset jhmdb \
 For Long-RVOS, configure the dataset paths in the [evaluation scripts](eval/eval_long_rvos), then evaluate each query category before aggregating the overall result:
 
 ```bash
-python eval/eval_long_rvos/eval_static.py --pred_path outputs/long-rvos/Annotations --split test
-python eval/eval_long_rvos/eval_dynamic.py --pred_path outputs/long-rvos/Annotations --split test
-python eval/eval_long_rvos/eval_hybrid.py --pred_path outputs/long-rvos/Annotations --split test
-python eval/eval_long_rvos/eval_overall.py --pred_path outputs/long-rvos/Annotations --split test
+python eval/eval_long_rvos/eval_static.py --pred_path outputs/long-rvos/Annotations
+python eval/eval_long_rvos/eval_dynamic.py --pred_path outputs/long-rvos/Annotations
+python eval/eval_long_rvos/eval_hybrid.py --pred_path outputs/long-rvos/Annotations
+python eval/eval_long_rvos/eval_overall.py --pred_path outputs/long-rvos/Annotations
 ```
 
 For MeViS and Ref-YouTube-VOS splits with hidden annotations, submit the exported mask archive to the corresponding benchmark evaluation server. The [Ref-YouTube-VOS evaluator](eval/eval_ytvos.py) can also be used when matching validation annotations are available locally.
