@@ -53,8 +53,6 @@ python -m pip install torch==2.7.0 torchvision torchaudio \
 python -m pip install -e ./sam3_official
 python -m pip install openai pillow opencv-python pycocotools \
   scipy pandas matplotlib scikit-image einops decord psutil termcolor
-
-export PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}"
 ```
 
 Install the bundled `sam3_official` package so that the agent and tracker interfaces match this repository. No GRR-Agent training checkpoint is required.
