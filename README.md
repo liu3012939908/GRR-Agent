@@ -17,7 +17,7 @@
 
 </div>
 
-**GRR-Agent is a training-free framework for referring and reasoning video object segmentation.** Given a video and a natural-language query, it identifies individual targets, selects informative frames, corrects grounding and segmentation failures, and propagates the verified masks throughout the video. It targets difficult multi-object interactions and long videos in which relevant actions occupy only short temporal intervals.
+**GRR-Agent is a training-free framework for multi-object referring and reasoning video segmentation.** Given a video and a natural-language query, it locates and segments multiple objects referred to by the same query, selects informative frames for each target, corrects missed or duplicated targets and segmentation failures, and propagates each object's mask throughout the video.
 
 ## Highlights
 
