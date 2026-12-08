@@ -3,13 +3,11 @@
 from __future__ import annotations
 
 import argparse
-import contextlib
 import json
 import os
 import queue
 import sys
 import traceback
-import uuid
 from functools import partial
 from multiprocessing import get_context
 from pathlib import Path
@@ -18,7 +16,6 @@ import warnings
 warnings.filterwarnings("ignore", category=UserWarning)
 
 from datasets import get_dataset_config, resolve_dataset_root_and_meta
-from stage1.batch_ark_video_qa_iterative import ExpressionTokens, save_token_report, summarize_tokens
 from stage2.closed_loop_reflection import cleanup_failed_output_dir, maybe_run_closed_loop_reflection
 from stage2.run_sam3_agent_from_batch_result import (
     DEFAULT_BASE_URL,
@@ -151,33 +148,7 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Only print planned work without running",
     )
-    parser.add_argument("--tokens", action="store_true", help="Save Stage 2 token details and averages to --output-root/stage2_tokens.json")
     return parser.parse_args()
-
-
-@contextlib.contextmanager
-def capture_task_tokens(tracker: ExpressionTokens, completions_class=None):
-    """Record all chat completions within one Stage 2 expression, including reflection."""
-    from unittest.mock import patch
-
-    if completions_class is None:
-        from openai.resources.chat.completions import Completions
-        completions_class = Completions
-
-    original = completions_class.create
-
-    def counted_create(client, *args, **kwargs):
-        try:
-            response = original(client, *args, **kwargs)
-        except Exception:
-            # API errors have unknown usage, even if the agent handles the error.
-            tracker.calls.append({"input_tokens": None, "output_tokens": None, "total_tokens": None})
-            raise
-        tracker.record(response)
-        return response
-
-    with patch.object(completions_class, "create", counted_create):
-        yield
 
 
 def list_tasks(
@@ -713,42 +684,26 @@ def worker_main(
                     "json_id": task["json_id"],
                 }
             )
-            token_tracker = ExpressionTokens() if args.tokens else None
-            token_task = {
-                "dataset": args.dataset,
-                "video_id": task["video_id"],
-                "expression_id": task["json_id"],
-                "vid_id": None,
-            }
             try:
-                with capture_task_tokens(token_tracker) if token_tracker else contextlib.nullcontext():
-                    result = run_one_task(
-                        task,
-                        dataset=args.dataset,
-                        batch_root=batch_root,
-                        dataset_root=dataset_root,
-                        output_root=output_root,
-                        send_generate_request=send_generate_request,
-                        call_sam_service=call_sam_service,
-                        prompt_source=args.prompt_source,
-                        debug=args.debug,
-                        overwrite=args.overwrite,
-                        extra_body=extra_body,
-                        reflection_max_rounds=args.reflection_max_rounds,
-                        reflection_stage1_max_turn=3,
-                        reflection_stage1_empty_answer_confirm_turns=1,
-                        reflection_stage1_coarse_samples=8,
-                        reflection_stage1_medium_samples=12,
-                        reflection_stage1_fine_samples=20,
-                    )
-                if token_tracker is not None:
-                    if result.get("status") == "empty_results":
-                        token_status = "empty_results"
-                    elif result.get("has_object_error"):
-                        token_status = "partial"
-                    else:
-                        token_status = "success" if token_tracker.calls else "skipped_existing"
-                    result["token_record"] = token_tracker.result(token_task, token_status, args.token_run_id)
+                result = run_one_task(
+                    task,
+                    dataset=args.dataset,
+                    batch_root=batch_root,
+                    dataset_root=dataset_root,
+                    output_root=output_root,
+                    send_generate_request=send_generate_request,
+                    call_sam_service=call_sam_service,
+                    prompt_source=args.prompt_source,
+                    debug=args.debug,
+                    overwrite=args.overwrite,
+                    extra_body=extra_body,
+                    reflection_max_rounds=args.reflection_max_rounds,
+                    reflection_stage1_max_turn=3,
+                    reflection_stage1_empty_answer_confirm_turns=1,
+                    reflection_stage1_coarse_samples=8,
+                    reflection_stage1_medium_samples=12,
+                    reflection_stage1_fine_samples=20,
+                )
                 progress_queue.put(
                     {
                         "type": "success",
@@ -758,7 +713,6 @@ def worker_main(
                     }
                 )
             except Exception as exc:
-                token_record = token_tracker.result(token_task, "error", args.token_run_id) if token_tracker else None
                 progress_queue.put(
                     {
                         "type": "error",
@@ -769,7 +723,6 @@ def worker_main(
                         "error": type(exc).__name__,
                         "message": str(exc),
                         "traceback": traceback.format_exc(),
-                        "token_record": token_record,
                     }
                 )
     except Exception as exc:
@@ -817,16 +770,6 @@ def main() -> int:
     if not tasks:
         return 0
 
-    token_report = None
-    token_path = Path(args.output_root) / "stage2_tokens.json"
-    if args.tokens:
-        args.token_run_id = uuid.uuid4().hex
-        token_report = json.loads(token_path.read_text(encoding="utf-8")) if token_path.exists() else {
-            "schema_version": 1, "dataset": args.dataset, "attempts": [], "summary": {},
-        }
-        if token_report.get("schema_version") != 1 or token_report.get("dataset") != args.dataset or not isinstance(token_report.get("attempts"), list):
-            raise ValueError(f"Incompatible Stage 2 token report: {token_path}")
-
     if args.devices:
         devices = [item.strip() for item in args.devices.split(",") if item.strip()]
     else:
@@ -865,10 +808,6 @@ def main() -> int:
             continue
 
         msg_type = msg["type"]
-        if token_report is not None and msg_type in {"success", "error"} and msg.get("token_record") is not None:
-            token_report["attempts"].append(msg["token_record"])
-            token_report["summary"] = summarize_tokens(token_report["attempts"], args.dataset)
-            save_token_report(token_path, token_report)
         if msg_type == "start":
             display_id = task_display_id(
                 {"video_id": msg["video_id"], "json_id": msg["json_id"], "result_json_path": str(batch_root / msg["video_id"] / f"{msg['json_id']}.json")},
@@ -926,13 +865,6 @@ def main() -> int:
     for proc in workers:
         proc.join()
 
-    if token_report is not None:
-        token_report["summary"] = summarize_tokens(token_report["attempts"], args.dataset)
-        token_report["summary"]["planned_tasks_this_run"] = total_tasks
-        token_report["summary"]["completed_tasks_this_run"] = completed
-        save_token_report(token_path, token_report)
-        print(f"token summary: {json.dumps(token_report['summary'], ensure_ascii=False)}")
-
     summary = {
         "planned_tasks": total_tasks,
         "success_count": success_count,
@@ -948,8 +880,6 @@ def main() -> int:
         "base_url": args.base_url,
         "error_entries": error_entries,
     }
-    if args.tokens:
-        summary["token_file"] = str(token_path)
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     return 0 if error_count == 0 else 1
 

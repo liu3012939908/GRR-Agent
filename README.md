@@ -260,4 +260,4 @@ GRR-Agent/
 
 ## Acknowledgements
 
-Our segmentation and tracking implementation builds on [SAM 3](https://github.com/facebookresearch/sam3). We thank the authors of [Refer-Agent](https://github.com/iSEE-Laboratory/Refer-Agent) and [SetCon](https://github.com/rookiexiong7/SetCon) for their research and open-source resources, and the benchmark authors for making their datasets and evaluation tools available. Third-party components retain their respective licenses; see the bundled [SAM 3 license](sam3_official/LICENSE).
+Our segmentation and tracking implementation builds on [SAM 3](https://github.com/facebookresearch/sam3). We thank the benchmark authors for making their datasets and evaluation tools available. Third-party components retain their respective licenses; see the bundled [SAM 3 license](sam3_official/LICENSE).

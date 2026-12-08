@@ -479,7 +479,7 @@ def get_strategy_sample_count(strategy: str, coarse: int, medium: int, fine: int
     return medium
 
 
-def iterative_inference(*, bundle: RequestBundle, frames: list[Path], base_url: str, max_turn: int, empty_answer_confirm_turns: int, coarse_samples: int, medium_samples: int, fine_samples: int, on_response=None) -> tuple[str, list[tuple[int, Path]], str]:
+def iterative_inference(*, bundle: RequestBundle, frames: list[Path], base_url: str, max_turn: int, empty_answer_confirm_turns: int, coarse_samples: int, medium_samples: int, fine_samples: int) -> tuple[str, list[tuple[int, Path]], str]:
     messages = list(bundle.payload["messages"])
     latest_selected_frames = bundle.selected_frames
     selection_strategy = bundle.selection_strategy
@@ -502,8 +502,6 @@ def iterative_inference(*, bundle: RequestBundle, frames: list[Path], base_url: 
         print(f"[IterativeQA][Turn {turn}] Calling MLLM with message_count={len(messages)}")
         payload = {"model": bundle.payload["model"], "messages": messages}
         response = call_api(payload, base_url)
-        if on_response is not None:
-            on_response(response)
         raw = extract_answer(response)
         print(f"[IterativeQA][Turn {turn}] MLLM raw output:\n{raw}")
 
@@ -544,8 +542,6 @@ def iterative_inference(*, bundle: RequestBundle, frames: list[Path], base_url: 
                 messages.append({"role": "assistant", "content": raw})
                 messages.append({"role": "user", "content": FORCE_FINAL_ANSWER_PROMPT})
                 final_resp = call_api({"model": bundle.payload["model"], "messages": messages}, base_url)
-                if on_response is not None:
-                    on_response(final_resp)
                 final_raw = extract_answer(final_resp)
                 print(f"[IterativeQA][Turn {turn}] Forced-final MLLM raw output:\n{final_raw}")
                 final_ans = extract_answer_tag_content(final_raw)
@@ -588,8 +584,6 @@ def iterative_inference(*, bundle: RequestBundle, frames: list[Path], base_url: 
     print("[IterativeQA] Loop exited without final answer tag, doing one fallback call.")
     payload = {"model": bundle.payload["model"], "messages": messages}
     response = call_api(payload, base_url)
-    if on_response is not None:
-        on_response(response)
     raw = extract_answer(response)
     print(f"[IterativeQA] Fallback MLLM raw output:\n{raw}")
     ans = extract_answer_tag_content(raw)

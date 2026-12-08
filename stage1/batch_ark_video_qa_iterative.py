@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
@@ -54,101 +53,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--limit", type=int)
     parser.add_argument("--only-video-id", action="append")
     parser.add_argument("--retry-errors-only", action="store_true")
-    parser.add_argument(
-        "--retry-empty-results-only",
-        action="store_true",
-        help="Re-run only expressions listed in output_dir/run_summary.json empty_result_items",
-    )
-    parser.add_argument(
-        "--fill-missing-empty-json",
-        action="store_true",
-        help="Create empty-result JSON files for missing expressions without calling the API",
-    )
     parser.add_argument("--overwrite", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument("--tokens", action="store_true", help="Save Stage 1 API token details and averages to --output-dir/stage1_tokens.json")
     return parser.parse_args()
-
-
-class ExpressionTokens:
-    """One worker owns each instance; the main thread writes completed records."""
-
-    def __init__(self) -> None:
-        self.calls: list[dict[str, int | None]] = []
-
-    def record(self, response: Any) -> None:
-        usage = getattr(response, "usage", None)
-        if isinstance(usage, dict):
-            values = usage
-        elif usage is None:
-            values = {}
-        elif hasattr(usage, "model_dump"):
-            values = usage.model_dump()
-        else:
-            values = vars(usage)
-
-        def token(*names: str) -> int | None:
-            for name in names:
-                value = values.get(name)
-                if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
-                    return value
-            return None
-
-        incoming = token("prompt_tokens", "input_tokens")
-        outgoing = token("completion_tokens", "output_tokens")
-        total = token("total_tokens")
-        if total is None and incoming is not None and outgoing is not None:
-            total = incoming + outgoing
-        self.calls.append({"input_tokens": incoming, "output_tokens": outgoing, "total_tokens": total})
-
-    def result(self, task: dict[str, Any], status: str, run_id: str) -> dict[str, Any]:
-        complete = bool(self.calls) and all(
-            all(call[field] is not None for field in ("input_tokens", "output_tokens", "total_tokens"))
-            for call in self.calls
-        )
-        return {
-            "run_id": run_id,
-            "dataset": task["dataset"],
-            "video_id": task["video_id"],
-            "expression_id": "0" if task["dataset"] == "jhmdb" else str(task["expression_id"]),
-            "vid_id": task.get("vid_id"),
-            "status": status,
-            "api_calls": len(self.calls),
-            "usage_complete": complete,
-            "input_tokens": sum(c["input_tokens"] or 0 for c in self.calls) if complete else None,
-            "output_tokens": sum(c["output_tokens"] or 0 for c in self.calls) if complete else None,
-            "total_tokens": sum(c["total_tokens"] or 0 for c in self.calls) if complete else None,
-            "calls": self.calls,
-        }
-
-
-def save_token_report(path: Path, report: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(".json.tmp")
-    temporary.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-    temporary.replace(path)
-
-
-def summarize_tokens(records: list[dict[str, Any]], dataset: str) -> dict[str, Any]:
-    latest: dict[tuple[str, str, str], dict[str, Any]] = {}
-    for record in records:
-        key = (str(record["video_id"]), str(record["expression_id"]), str(record.get("vid_id") or ""))
-        latest[key] = record
-    measured = [r for r in latest.values() if r["status"] == "success" and r["usage_complete"]]
-    return {
-        "dataset": dataset,
-        "attempts": len(records),
-        "expressions_recorded": len(latest),
-        "measured_expressions": len(measured),
-        "successful_expressions_missing_usage": sum(r["status"] == "success" and not r["usage_complete"] for r in latest.values()),
-        "api_calls_across_attempts": sum(r["api_calls"] for r in records),
-        "calls_missing_usage": sum(any(c[field] is None for field in ("input_tokens", "output_tokens", "total_tokens")) for r in records for c in r["calls"]),
-        "known_total_tokens_across_attempts": sum(c["total_tokens"] or 0 for r in records for c in r["calls"]),
-        **{
-            "mean_" + field + "_per_expression": sum(r[field] for r in measured) / len(measured) if measured else None
-            for field in ("input_tokens", "output_tokens", "total_tokens")
-        },
-    }
 
 
 def load_error_tasks(error_dir: Path, only_video_ids: set[str] | None = None) -> list[dict[str, Any]]:
@@ -168,56 +75,6 @@ def load_error_tasks(error_dir: Path, only_video_ids: set[str] | None = None) ->
                 "vid_id": error_info.get("vid_id"),
                 "obj_id": error_info.get("obj_id"),
                 "error_path": error_path,
-            }
-        )
-    return tasks
-
-
-def load_empty_result_tasks(output_dir: Path, only_video_ids: set[str] | None = None) -> list[dict[str, Any]]:
-    tasks: list[dict[str, Any]] = []
-    if not output_dir.exists():
-        return tasks
-
-    for result_path in sorted(output_dir.rglob("*.json")):
-        if result_path.name == "run_summary.json":
-            continue
-        if "_errors" in result_path.parts:
-            continue
-        try:
-            result_json = json.loads(result_path.read_text(encoding="utf-8"))
-        except Exception:
-            continue
-
-        if result_json.get("results") != []:
-            continue
-
-        rel_parts = result_path.relative_to(output_dir).parts
-        if len(rel_parts) < 2:
-            continue
-        expression_id = result_path.stem
-
-        # Support multiple output layouts:
-        # - MeViS/A2D/JHMDB-style: output_dir/<video_id>/<expr>.json
-        # - ReVOS-style: output_dir/LV-VIS/test/<video_id>/<expr>.json
-        # In both cases, the canonical video_id is the full path stem excluding the json file name.
-        video_id = str(Path(*rel_parts[:-1]))
-        vid_id = result_json.get("vid_id")
-        if not vid_id and len(rel_parts) >= 3:
-            vid_id = rel_parts[0]
-
-        target_event = result_json.get("target_event")
-        if not video_id or expression_id is None or not target_event:
-            continue
-        if only_video_ids and str(video_id) not in only_video_ids:
-            continue
-        tasks.append(
-            {
-                "video_id": str(video_id),
-                "expression_id": str(expression_id),
-                "target_event": str(target_event),
-                "vid_id": str(vid_id) if vid_id else None,
-                "obj_id": result_json.get("obj_id"),
-                "source_result_path": result_path,
             }
         )
     return tasks
@@ -276,35 +133,6 @@ def resolve_retry_error_paths(output_dir: Path, video_id: str, expression_id: st
             unique.append(path)
             seen.add(path)
     return unique
-
-
-def is_empty_result_json(path: Path) -> bool:
-    if not path.exists():
-        return False
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except Exception:
-        return False
-    return data.get("results") == []
-
-
-def build_empty_result_payload(*, video_id: str, expression_id: str, target_event: str, vid_id: str | None = None, obj_id: Any = None) -> dict[str, Any]:
-    payload: dict[str, Any] = {
-        "video_id": video_id,
-        "expression_id": expression_id,
-        "target_event": target_event,
-        "results": [],
-        "raw_response_text": "[]",
-        "selection_strategy": "empty_result_placeholder",
-        "total_frames": 0,
-        "selected_images": 0,
-        "empty_result_generated": True,
-    }
-    if vid_id is not None:
-        payload["vid_id"] = vid_id
-    if obj_id is not None:
-        payload["obj_id"] = obj_id
-    return payload
 
 
 def resolve_video_lookup_id(dataset: str, video_id: str, vid_id: str | None) -> str:
@@ -373,7 +201,7 @@ def _save_best_frames_for_results(
         record["actual_frame_filename"] = frame_name
 
 
-def process_task(task: dict[str, Any], *, args: argparse.Namespace, output_dir: Path, token_tracker: ExpressionTokens | None = None) -> tuple[str, str, str, str, dict[str, Any] | None]:
+def process_task(task: dict[str, Any], *, args: argparse.Namespace, output_dir: Path) -> tuple[str, str, str, str, dict[str, Any] | None]:
     video_id = task["video_id"]
     expression_id = task["expression_id"]
     if args.dataset.strip().lower() == "jhmdb":
@@ -382,24 +210,10 @@ def process_task(task: dict[str, Any], *, args: argparse.Namespace, output_dir: 
     result_path = output_path_for_task(output_dir, video_id, expression_id, dataset=args.dataset, vid_id=task.get("vid_id"))
     error_path = Path(task.get("error_path") or error_path_for_task(output_dir, video_id, expression_id, dataset=args.dataset, vid_id=task.get("vid_id")))
 
-    retry_existing_empty = bool(task.get("retry_existing_empty")) and is_empty_result_json(result_path)
-    if result_path.exists() and not args.overwrite and not retry_existing_empty:
+    if result_path.exists() and not args.overwrite:
         if error_path.exists():
             error_path.unlink()
         return ("skip", video_id, expression_id, str(result_path), None)
-
-    if getattr(args, "fill_missing_empty_json", False):
-        empty_payload = build_empty_result_payload(
-            video_id=video_id,
-            expression_id=expression_id,
-            target_event=target_event,
-            vid_id=task.get("vid_id"),
-            obj_id=task.get("obj_id"),
-        )
-        save_json(empty_payload, result_path)
-        if error_path.exists():
-            error_path.unlink()
-        return ("success", video_id, expression_id, str(result_path), {"video_id": str(video_id), "expression_id": expression_id, "target_event": target_event, "empty_result_generated": True})
 
     try:
         prompt_text = build_prompt_text(target_event=target_event, response_format=args.response_format, dataset=args.dataset)
@@ -424,7 +238,6 @@ def process_task(task: dict[str, Any], *, args: argparse.Namespace, output_dir: 
             coarse_samples=args.coarse_samples,
             medium_samples=args.medium_samples,
             fine_samples=args.fine_samples,
-            on_response=token_tracker.record if token_tracker is not None else None,
         )
 
         final_bundle = RequestBundle(
@@ -471,8 +284,7 @@ def process_task(task: dict[str, Any], *, args: argparse.Namespace, output_dir: 
         empty_result_info = None
         if args.response_format == "json":
             if result_payload.get("results") == []:
-                # Keep the canonical task video_id in retry summaries so datasets like ReVOS
-                # preserve their original path-style identifiers instead of falling back to vid_id.
+                # Record canonical task IDs, including nested ReVOS video paths.
                 empty_result_info = {
                     "video_id": str(video_id),
                     "expression_id": expression_id,
@@ -510,13 +322,7 @@ def main() -> int:
     error_dir = Path(args.error_dir)
     only_video_ids = set(args.only_video_id or [])
 
-    if args.retry_empty_results_only:
-        tasks = load_empty_result_tasks(output_dir, only_video_ids or None)
-        for task in tasks:
-            # Keep the previous valid output until its replacement succeeds.
-            # Dry runs and failed/interrupted API retries must retain it.
-            task["retry_existing_empty"] = True
-    elif args.retry_errors_only:
+    if args.retry_errors_only:
         tasks = load_error_tasks(error_dir, only_video_ids or None)
     else:
         tasks = load_tasks_from_meta(meta_json_path, only_video_ids or None)
@@ -525,11 +331,6 @@ def main() -> int:
         tasks = tasks[: args.limit]
 
     summary = build_summary(args, len(tasks))
-    if args.tokens:
-        summary["token_file"] = str(output_dir / "stage1_tokens.json")
-    if args.retry_empty_results_only:
-        summary["retry_empty_results_only"] = True
-        summary["retry_empty_result_source"] = "existing_saved_result_jsons"
     print(f"planned_tasks: {len(tasks)}")
     print(f"output_dir: {output_dir}")
     print(f"parallel: {args.parallel}")
@@ -552,22 +353,10 @@ def main() -> int:
     error_count = 0
 
     empty_result_items: list[dict[str, Any]] = []
-    run_id = uuid.uuid4().hex
-    trackers = {index: ExpressionTokens() for index in range(1, len(tasks) + 1)} if args.tokens else {}
-    token_file = output_dir / "stage1_tokens.json"
-    token_report = None
-    if args.tokens:
-        token_report = json.loads(token_file.read_text(encoding="utf-8")) if token_file.exists() else {
-            "schema_version": 1, "dataset": args.dataset, "attempts": [], "summary": {},
-        }
-        if token_report.get("schema_version") != 1 or token_report.get("dataset") != args.dataset or not isinstance(token_report.get("attempts"), list):
-            raise ValueError(f"Incompatible Stage 1 token report: {token_file}")
-
     max_workers = max(1, args.parallel)
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
         future_to_meta = {
-            executor.submit(process_task, task, args=args, output_dir=output_dir,
-                            token_tracker=trackers.get(index)): (
+            executor.submit(process_task, task, args=args, output_dir=output_dir): (
                 index,
                 task,
             )
@@ -583,12 +372,6 @@ def main() -> int:
                 status = "error"
                 message = str(exc)
                 empty_result_info = None
-
-            if args.tokens and status != "skip":
-                recorded_status = "placeholder" if args.fill_missing_empty_json and status == "success" else status
-                token_report["attempts"].append(trackers[index].result({**task, "dataset": args.dataset}, recorded_status, run_id))
-                token_report["summary"] = summarize_tokens(token_report["attempts"], args.dataset)
-                save_token_report(token_file, token_report)
 
             if status == "skip":
                 skip_count += 1
@@ -608,11 +391,6 @@ def main() -> int:
     summary["error_count"] = error_count
     summary["empty_result_count"] = len(empty_result_items)
     summary["empty_result_items"] = empty_result_items
-    if args.tokens:
-        token_report["summary"] = summarize_tokens(token_report["attempts"], args.dataset)
-        token_report["summary"]["skipped_existing_results_this_run"] = skip_count
-        save_token_report(token_file, token_report)
-        print(f"token summary: {json.dumps(token_report['summary'], ensure_ascii=False)}")
     save_json(summary, output_dir / "run_summary.json")
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     return 0 if error_count == 0 else 1
