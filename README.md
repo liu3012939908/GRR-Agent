@@ -258,4 +258,4 @@ GRR-Agent/
 
 ## Acknowledgements
 
-Our segmentation and tracking implementation builds on [SAM 3](https://github.com/facebookresearch/sam3). We thank the authors of [The 1st Winner for 5th PVUW MeViS-Text Challenge: Strong MLLMs Meet SAM3 for Referring Video Object Segmentation](https://github.com/Moujuruo/MeViSv2_Track_Solution_2026) for sharing their research and code, and the benchmark authors for making their datasets and evaluation tools available. Third-party components retain their respective licenses; see the bundled [SAM 3 license](sam3_official/LICENSE).
+Our segmentation and tracking implementation builds on [SAM 3](https://github.com/facebookresearch/sam3). We thank the benchmark authors for making their datasets and evaluation tools available. Third-party components retain their respective licenses; see the bundled [SAM 3 license](sam3_official/LICENSE).
