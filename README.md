@@ -36,41 +36,6 @@ The framework consists of three stages:
 2. **Reflect: Dual-Loop Cognitive Reflection (DLCR).** Active Counterfactual Reflection (ACR) challenges empty grounding answers and searches for overlooked evidence. Reactive Diagnostic Reflection (RDR) uses downstream segmentation failures to diagnose the selected frame and request a clearer alternative. SAM 3 Agent segments each target independently.
 3. **Rectify: Execution-Guided Self-Rectification (EGSR).** Detect excessive overlap between same-frame seed masks, prune duplicate instances, and compare the remaining micro-cardinality with a global macro-cardinality estimate. Re-ground missing targets, segment them, and propagate the verified seed masks bidirectionally. Merge the propagated masks for each expression.
 
-The implementation follows this organization in [stage1](stage1), [stage2](stage2), and [stage3](stage3).
-
-## Results
-
-The following results are reported in the manuscript with **Doubao-Seed-2.0-Pro + SAM 3**. All values are percentages; higher is better. These are paper results, rather than measurements produced by the repository's regression tests.
-
-### Referring, reasoning, and long-video segmentation
-
-| Benchmark | J&F | J | F |
-| --- | ---: | ---: | ---: |
-| MeViS | **74.2** | 71.0 | 77.4 |
-| MeViS Val<sup>u</sup> | **75.8** | 71.9 | 79.7 |
-| Ref-YouTube-VOS | **78.2** | 76.4 | 80.0 |
-| Ref-DAVIS17 | **78.2** | 75.0 | 81.4 |
-| ReasonVOS | **77.1** | 73.7 | 80.5 |
-| ReVOS, overall | **74.6** | 71.9 | 77.3 |
-| Long-RVOS, overall | **74.0** | - | - |
-
-On Long-RVOS, GRR-Agent additionally achieves **84.5 tIoU** and **65.9 vIoU**. On ReVOS, referring and reasoning J&F are **77.5** and **71.8**, respectively, with a robustness score of **31.3**.
-
-### Actor-action segmentation
-
-| Benchmark | mAP | oIoU | mIoU |
-| --- | ---: | ---: | ---: |
-| A2D-Sentences | 54.5 | **81.9** | **74.1** |
-| JHMDB-Sentences | 44.9 | **74.0** | **73.1** |
-
-Component ablations improve J&F from **69.9 to 75.8** on MeViS Val<sup>u</sup> and from **68.4 to 74.6** on ReVOS when ICoG, DLCR, and EGSR are combined. The supplementary material also studies alternative MLLM backbones, inference cost, and target-object granularity.
-
-### Qualitative examples
-
-![Qualitative comparison with SDAM for queries referring to multiple elephants](assets/qualitative.png)
-
-Examples from the supplementary material illustrate how GRR-Agent separates multiple targets under occlusion and preserves their coverage during propagation. Colors visualize individual instances; the benchmark prediction for an expression can be their merged mask.
-
 ## Installation
 
 ### 1. Prepare the environment
