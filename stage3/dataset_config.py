@@ -110,3 +110,14 @@ def batch_group_identity(
         "rel_task_dir": relative_dir if key in {"revos", "jhmdb"} else None,
         "batch_json_path": batch_json_path,
     }
+
+
+def video_id_aliases(video_id: str, source: dict[str, Any] | None = None) -> set[str]:
+    """Use the same physical/composite video filters throughout Stage3."""
+    canonical = str(video_id).replace("\\", "/")
+    aliases = {canonical, Path(canonical).name}
+    for key in ("video_id", "source_video_id", "vid_id"):
+        value = (source or {}).get(key)
+        if value is not None and str(value):
+            aliases.add(str(value).replace("\\", "/"))
+    return aliases

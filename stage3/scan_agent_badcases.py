@@ -14,11 +14,16 @@ if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import numpy as np
-import pycocotools.mask as mask_utils
+try:
+    import pycocotools.mask as mask_utils
+except ModuleNotFoundError as exc:
+    if exc.name not in {"pycocotools", "pycocotools.mask"}:
+        raise
+    mask_utils = None
 
 from stage2.run_sam3_agent_from_batch_result import safe_name
 from datasets import DATASET_CONFIGS
-from stage3.dataset_config import batch_group_identity, iter_batch_results, resolve_stage3_paths
+from stage3.dataset_config import batch_group_identity, iter_batch_results, resolve_stage3_paths, video_id_aliases
 
 
 def parse_args() -> argparse.Namespace:
@@ -75,6 +80,8 @@ def decode_pred_union(pred_json: dict[str, Any]) -> np.ndarray:
     # empty-mask badcases rather than a reason to abort the entire scan.
     if not pred_masks:
         return np.zeros((max(h, 0), max(w, 0)), dtype=np.uint8)
+    if mask_utils is None:
+        raise ModuleNotFoundError("Install pycocotools to decode nonempty agent masks")
     if h <= 0 or w <= 0:
         first_rle = next((mask for mask in pred_masks if isinstance(mask, dict)), {})
         size = first_rle.get("size")
@@ -118,7 +125,7 @@ def list_batch_tasks(batch_root: Path, only_video_ids: set[str] | None, only_jso
                 source = {}
             if not isinstance(source, dict):
                 source = {}
-            aliases = {relative.parent.as_posix(), path.parent.name, str(source.get("video_id", "")), str(source.get("vid_id", ""))}
+            aliases = video_id_aliases(relative.parent.as_posix(), source)
             if not aliases & only_video_ids:
                 continue
         if only_json_ids and path.stem not in only_json_ids:
@@ -140,7 +147,7 @@ def main() -> int:
     output_json = Path(args.output_json) if args.output_json else paths.scan_json
     if not batch_root.is_dir():
         raise FileNotFoundError(f"Batch root does not exist: {batch_root}")
-    only_video_ids = set(args.only_video_id or [])
+    only_video_ids = {str(value).replace("\\", "/") for value in (args.only_video_id or [])}
     only_json_ids = set(args.only_json_id or [])
 
     group_badcases: list[dict[str, Any]] = []

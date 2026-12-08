@@ -5,11 +5,20 @@ from __future__ import annotations
 import argparse
 import json
 import shutil
+import sys
 import zipfile
 from pathlib import Path
 
+if __package__ in {None, ""}:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 import numpy as np
-import pycocotools.mask as mask_utils
+try:
+    import pycocotools.mask as mask_utils
+except ModuleNotFoundError as exc:
+    if exc.name not in {"pycocotools", "pycocotools.mask"}:
+        raise
+    mask_utils = None
 from PIL import Image
 
 from datasets import DATASET_CONFIGS, extract_video_frame_to_jpeg, get_dataset_config, get_video_dir, list_frames, load_tasks_from_meta, resolve_meta_json_path
@@ -31,7 +40,7 @@ def save_black_mask(mask_path: Path, size_hw: tuple[int, int]) -> None:
     """Save a full-black mask with the expected image size."""
     h, w = size_hw
     mask_path.parent.mkdir(parents=True, exist_ok=True)
-    Image.fromarray(np.zeros((h, w), dtype=np.uint8), mode='L').save(mask_path)
+    Image.fromarray(np.zeros((h, w), dtype=np.uint8)).save(mask_path)
 
 
 def parse_args() -> argparse.Namespace:
@@ -203,6 +212,8 @@ def get_project_root() -> Path:
 
 
 def build_black_entry(image_id: str, size_hw: tuple[int, int], score: float = 0.0) -> dict[str, object]:
+    if mask_utils is None:
+        raise ModuleNotFoundError("Install pycocotools to encode A2D/JHMDB predictions")
     h, w = size_hw
     mask = np.zeros((h, w), dtype=np.uint8)
     rle = mask_utils.encode(np.asfortranarray(mask))
@@ -228,6 +239,8 @@ def load_merge_mask_entries(merge_dir: Path) -> list[dict]:
 
 def build_mask_entry(image_id: str, mask_path: Path, score: float = 0.0) -> dict[str, object]:
     """Recover a PNG-only legacy mask without inventing a confidence value."""
+    if mask_utils is None:
+        raise ModuleNotFoundError("Install pycocotools to encode A2D/JHMDB predictions")
     with Image.open(mask_path) as image:
         mask = (np.asarray(image.convert("L")) > 0).astype(np.uint8)
     rle = mask_utils.encode(np.asfortranarray(mask))
@@ -552,7 +565,7 @@ def process_ref_davis_dataset(batch_root: Path, dataset_root: Path, final_mask_r
                     # Deterministic overlap resolution agrees with the old argmax:
                     # the first object label wins a tie between binary masks.
                     merged[(mask > 0) & (merged == 0)] = label
-                image = Image.fromarray(merged, mode="P")
+                image = Image.fromarray(merged)
                 image.putpalette(palette)
                 image.save(destination / name)
     return {"status": "success", "submission_dir": str(submission_dir.resolve()), "total_processed_groups": len(by_video) * 4, "total_input_expressions": len(records), "video_count": len(by_video), "missing_frame_count": sum(missing_counts.values()), "missing_expressions": [{"video_id": video_id, "expression_id": exp_id, "missing_frame_count": count} for (video_id, exp_id), count in sorted(missing_counts.items())]}
@@ -634,7 +647,7 @@ def main() -> int:
     else:
         summary = process_generic_dataset(batch_root, dataset_root, final_mask_root, submission_dir, dataset_key=dataset_key, meta_path=meta_path)
 
-    (submission_dir / "_build_summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2))
+    (submission_dir / "_build_summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
 
     if args.make_zip:
         if submission_zip.exists() and args.overwrite:

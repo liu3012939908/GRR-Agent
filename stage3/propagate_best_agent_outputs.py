@@ -6,9 +6,13 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sys
 from multiprocessing import get_context
 from pathlib import Path
 from typing import Any
+
+if __package__ in {None, ""}:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 try:
     import torch
@@ -16,7 +20,7 @@ except ImportError:
     torch = None
 
 from datasets import DATASET_CONFIGS
-from stage3.dataset_config import batch_group_identity, resolve_stage3_paths
+from stage3.dataset_config import batch_group_identity, iter_batch_results, resolve_stage3_paths, video_id_aliases
 
 DEFAULT_CHECKPOINT = os.environ.get("SAM3_CHECKPOINT", "checkpoints/sam3.pt")
 
@@ -67,7 +71,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--exp-name", default="mask_output")
     parser.add_argument("--sam3-official-root", default="sam3_official")
     parser.add_argument("--checkpoint", default=DEFAULT_CHECKPOINT)
-    parser.add_argument("--device", default=None, help="cpu, cuda:0 or comma-separated CUDA devices")
+    parser.add_argument("--device", default=None, help="CUDA device(s), e.g. cuda:0,cuda:1; cpu is valid for --dry-run only")
     parser.add_argument("--score-thresh", type=float, default=0.0)
     parser.add_argument("--overwrite", action="store_true")
     parser.add_argument("--only-video-id", action="append")
@@ -94,13 +98,8 @@ def load_terminal_empty_group_set(path: Path) -> set[tuple[str, str]]:
 
 
 def list_base_groups(batch_root: Path) -> list[tuple[str, str]]:
-    groups = []
-    for path in sorted(batch_root.rglob("*.json")):
-        relative = path.relative_to(batch_root)
-        if any(part.startswith("_") for part in relative.parts[:-1]) or path.name in {"run_summary.json", "stage1_tokens.json", "stage2_tokens.json", "summary.json"} or len(relative.parts) < 2:
-            continue
-        groups.append((relative.parent.as_posix(), path.stem))
-    return groups
+    return [(path.relative_to(batch_root).parent.as_posix(), path.stem)
+            for path in iter_batch_results(batch_root)]
 
 
 def process_group(group: dict[str, Any], *, dataset_key: str, annotation_path: Path | None = None, **kwargs) -> dict[str, Any]:
@@ -130,10 +129,24 @@ def _parse_devices(device: str | None) -> list[str]:
             raise ValueError(f"Invalid device selection: {device}")
         if "cpu" in devices and len(devices) > 1:
             raise ValueError("CPU cannot be mixed with CUDA devices")
+        devices = ["cuda:0" if value == "cuda" else value for value in devices]
+        if len(devices) != len(set(devices)):
+            raise ValueError("Each CUDA device must be listed once")
         return devices
     if torch is not None and torch.cuda.is_available():
         return [f"cuda:{index}" for index in range(torch.cuda.device_count())]
     return ["cpu"]
+
+
+def _validate_runtime_devices(devices: list[str]) -> None:
+    if torch is None:
+        raise RuntimeError("PyTorch with CUDA is required for propagation; --dry-run can inspect paths and selection without it")
+    if "cpu" in devices or not torch.cuda.is_available():
+        raise RuntimeError("The official SAM3 tracker requires CUDA for propagation; use --dry-run to inspect the pipeline on CPU")
+    count = torch.cuda.device_count()
+    for device in devices:
+        if int(device.split(":")[1]) >= count:
+            raise ValueError(f"CUDA device {device} is unavailable; {count} logical CUDA device(s) are visible")
 
 
 def _chunk_groups(groups: list[dict[str, Any]], num_chunks: int) -> list[list[dict[str, Any]]]:
@@ -196,6 +209,8 @@ def _worker_main(
 
 
 def _run_single_worker(selected_groups: list[dict[str, Any]], args: argparse.Namespace, output_root: Path) -> tuple[int, int, list[dict[str, str]]]:
+    # SAM3 uses .cuda() internally, so its current device must match the model.
+    torch.cuda.set_device(args.device)
     _, build_sam3_video_model = import_sam3_builders(Path(args.sam3_official_root))
     tracker = build_video_tracker(build_sam3_video_model, args.checkpoint, args.device)
 
@@ -245,7 +260,7 @@ def _run_multi_worker(selected_groups: list[dict[str, Any]], args: argparse.Name
     if torch is None or not torch.cuda.is_available():
         return _run_single_worker(selected_groups, args, output_root)
 
-    devices = getattr(args, "worker_devices", _parse_devices(args.device))
+    devices = getattr(args, "worker_devices", None) or _parse_devices(args.device)
     worker_count = min(max(num_workers, 1), len(devices), max(len(selected_groups), 1))
     chunks = _chunk_groups(selected_groups, worker_count)
 
@@ -309,11 +324,18 @@ def main() -> int:
     if not paths.agent_root.is_dir() and not Path(args.refine1_agent_root).is_dir():
         raise FileNotFoundError(f"No agent output root found: {paths.agent_root}; pass --initial-agent-root for custom outputs")
     base_groups = list_base_groups(paths.batch_root)
-    only_videos = set(getattr(args, "only_video_id", None) or [])
+    only_videos = {str(value).replace("\\", "/") for value in (getattr(args, "only_video_id", None) or [])}
     only_expressions = set(getattr(args, "only_json_id", None) or [])
-    base_groups = [(video, expression) for video, expression in base_groups
-                   if (not only_videos or {video, Path(video).name} & only_videos)
-                   and (not only_expressions or expression in only_expressions)]
+    filtered_groups = []
+    for video, expression in base_groups:
+        if only_expressions and expression not in only_expressions:
+            continue
+        if only_videos:
+            source = json.loads((paths.batch_root / video / f"{expression}.json").read_text(encoding="utf-8"))
+            if not video_id_aliases(video, source) & only_videos:
+                continue
+        filtered_groups.append((video, expression))
+    base_groups = filtered_groups
     limit = getattr(args, "limit_groups", None)
     if limit is not None:
         if limit < 0:
@@ -381,14 +403,16 @@ def main() -> int:
     args.device = args.worker_devices[0]
     num_workers = min(_resolve_num_workers(args.num_workers), len(args.worker_devices))
     dry_run = bool(getattr(args, "dry_run", False))
+    if args.num_workers < 0:
+        raise ValueError("--num-workers must be non-negative")
     if dry_run or not selected_groups:
         success_count, error_count, selection_summary = 0, 0, []
-    elif torch is None:
-        raise RuntimeError("PyTorch is required for propagation; --dry-run can inspect paths and selection without it")
-    elif num_workers <= 1 or args.device == "cpu" or not torch.cuda.is_available():
-        success_count, error_count, selection_summary = _run_single_worker(selected_groups, args, output_root)
     else:
-        success_count, error_count, selection_summary = _run_multi_worker(selected_groups, args, num_workers, output_root)
+        _validate_runtime_devices(args.worker_devices)
+        if num_workers <= 1:
+            success_count, error_count, selection_summary = _run_single_worker(selected_groups, args, output_root)
+        else:
+            success_count, error_count, selection_summary = _run_multi_worker(selected_groups, args, num_workers, output_root)
 
     final_summary = {
         "selected_group_count": len(selected_groups),

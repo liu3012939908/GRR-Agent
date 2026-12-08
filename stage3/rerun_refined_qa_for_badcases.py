@@ -5,12 +5,16 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+if __package__ in {None, ""}:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 from datasets import DATASET_CONFIGS
-from stage3.dataset_config import resolve_stage3_paths
+from stage3.dataset_config import resolve_stage3_paths, video_id_aliases
 from stage1.run_ark_video_qa_iterative import (
     DEFAULT_BASE_URL,
     DEFAULT_MODEL,
@@ -310,7 +314,7 @@ def main() -> int:
     overlap_items = [{**item, "video_id": str(item["video_id"]).replace("\\", "/")} for item in overlap_items]
     overlap_index = index_overlap_badcases(overlap_items)
     output_root = Path(args.output_root)
-    only_video_ids = set(args.only_video_id or [])
+    only_video_ids = {str(value).replace("\\", "/") for value in (args.only_video_id or [])}
     only_json_ids = set(args.only_json_id or [])
     batch_root = Path(args.batch_root)
 
@@ -339,20 +343,20 @@ def main() -> int:
     for (video_id, json_id), items in sorted(overlap_index.items()):
         if args.limit is not None and success_count + skip_count + error_count >= args.limit:
             break
-        if only_video_ids and not ({video_id, Path(video_id).name} & only_video_ids):
-            continue
         if only_json_ids and json_id not in only_json_ids:
             continue
 
         try:
             source_path = resolve_source_batch_json(batch_root, video_id, json_id)
             source = json.loads(source_path.read_text(encoding="utf-8"))
+            lookup_video_id = resolve_lookup_video_id(args.dataset, video_id, source)
+            if only_video_ids and not ((video_id_aliases(video_id, source) | {lookup_video_id}) & only_video_ids):
+                continue
             source["__batch_json_path"] = str(source_path)
             dedup_plan = deduplicate_source_json(source, items)
             dedup_plan.video_id = video_id
             dedup_plan.json_id = json_id
             dedup_plan.batch_json_path = source_path
-            lookup_video_id = resolve_lookup_video_id(args.dataset, video_id, source)
             payload_video_id = lookup_video_id if args.dataset == "reasonvos" else video_id
             preserved_context = source_context(source)
         except Exception as exc:

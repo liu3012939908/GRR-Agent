@@ -15,7 +15,7 @@ from typing import Any
 from datasets import frame_to_data_url, get_dataset_config, get_video_dir, list_frames
 
 DEFAULT_BASE_URL = "https://ark.cn-beijing.volces.com/api/coding/v3"
-DEFAULT_MODEL = "doubao-seed-2.1-pro"
+DEFAULT_MODEL = "doubao-seed-2.0-pro"
 #DEFAULT_BASE_URL = "https://maas-coding-api.cn-huabei-1.xf-yun.com/v2"
 #DEFAULT_MODEL = "astron-code-latest"
 #DEFAULT_BASE_URL = "https://ws-k3qw813gpet4u3c6.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
