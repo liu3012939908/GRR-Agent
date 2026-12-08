@@ -190,16 +190,6 @@ python -m stage3.build_submission_text_from_final_masks \
 
 Propagation automatically uses the available CUDA devices. Use a fresh output directory when changing the model or experimental settings; `--overwrite` can regenerate existing stage outputs.
 
-### Output formats
-
-- **MeViS, MeViS Val<sup>u</sup>, Long-RVOS, and Ref-YouTube-VOS:** `Annotations/<video_id>/<expression_id>/<frame>.png`.
-- **ReasonVOS:** `Annotations/<source>_<video_id>_<object_id>/<expression_id>/<frame>.png`.
-- **ReVOS:** `Annotations/<source>/<split>/<video_id>/<expression_id>/<frame>.png`.
-- **Ref-DAVIS17:** palette masks under `Annotations/anno_0/` through `Annotations/anno_3/`, with object label IDs preserved.
-- **A2D/JHMDB:** COCO-style `a2d.json` or `jhmdb.json` in `OUTPUT_ROOT`, containing predictions only for annotated frames and their saved confidence scores. These datasets export JSON instead of a mask ZIP.
-
-Submission assembly uses the metadata to include expected tasks and fills missing predictions with black masks. Review the build summaries and `_selection_summary.json` to distinguish successfully propagated results from missing predictions.
-
 ## Evaluation
 
 Evaluation requires the ground-truth annotations for the selected split. Use the final exported `Annotations` directory or A2D/JHMDB JSON, rather than the intermediate per-instance seed directories.
