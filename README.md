@@ -10,7 +10,6 @@
 <p>
   <a href="https://github.com/liu3012939908/GRR-Agent">Code</a> &nbsp;|&nbsp;
   <a href="#framework">Framework</a> &nbsp;|&nbsp;
-  <a href="#results">Results</a> &nbsp;|&nbsp;
   <a href="#installation">Installation</a> &nbsp;|&nbsp;
   <a href="#inference">Inference</a>
 </p>
@@ -83,8 +82,6 @@ export SAM3_AGENT_MODEL="$MLLM_MODEL"
 export SAM3_AGENT_BASE_URL="$MLLM_BASE_URL"
 export SAM3_AGENT_API_KEY="$ARK_API_KEY"
 ```
-
-Use the model identifier supported by your service. **Both the paper and the Python defaults use Doubao-Seed-2.0-Pro (`doubao-seed-2.0-pro`).** The commands below select this model explicitly. Other backends can be supplied through `--model` and `--base-url`; changing the backend changes the experimental configuration.
 
 ## Data preparation
 
